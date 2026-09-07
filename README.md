@@ -141,7 +141,12 @@ OpenAI-compatible gateway or reverse proxy rather than exposing the port directl
   regression when overriding vLLM's auto-selected (cute-DSL) backend.
 - **Blackwell image** → native sm_120 NVFP4 needs a current build. Use
   `vllm/vllm-openai:nightly` (the `cu130-nightly` tag is dead, see above); pin
-  via `VLLM_IMAGE` in `.env`, refresh with `make pull`.
+  via `VLLM_IMAGE` in `.env`, refresh with `make pull`. Last refreshed 2026-09-07 to the
+  2026-09-06 build (vLLM 0.28.1rc1 + FlashInfer 0.6.18): FlashInfer **XQA** decode
+  on sm_120 (`decode_backend=xqa` in the boot log, +6-8% decode / +19% prefill on
+  qwen3.8-27b). The previous image is kept as `vllm/vllm-openai:nightly-20260711`;
+  boot it without editing `.env`:
+  `VLLM_IMAGE=vllm/vllm-openai:nightly-20260711 make up-qwen3.8-27b ENV_FILE=/dev/null`.
 - **Save VRAM (text-only)** → `--language-model-only` (already on) skips the
   vision encoder; dropping it enables image input but costs context.
 

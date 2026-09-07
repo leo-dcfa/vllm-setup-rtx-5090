@@ -10,8 +10,9 @@
 # running, then launches a container serving an OpenAI-compatible API on
 # 127.0.0.1:8000.
 #
-#   make up-qwen3.6-27b        # 27B hybrid Mamba, NVFP4 (text-only), 192K ctx
-#   make up-gemma4-26b         # 26B MoE, NVFP4, 256K ctx
+#   make up-qwen3.8-27b        # 27B hybrid Mamba, AWQ-INT4 (vision), 160K ctx
+#   (gemma4-26b retired 2026-08-29 — see the commented block below to restore)
+#   (qwen3.6-27b retired 2026-08-24 — see the commented block below to restore)
 #   (35B MoE target is dropped — see the commented block below for why/how to restore)
 #   make down                  # stop + free the GPU
 #   make logs / status / health
@@ -25,6 +26,18 @@
 # the host cache (~/.cache/huggingface); the torch.compile cache is shared from
 # ~/.cache/vllm so cold starts don't recompile every launch.
 # Prereq: Docker + NVIDIA Container Toolkit (already set up on this box).
+
+#
+# Image refreshed 2026-09-07 -> the 2026-09-06 nightly (vllm 0.28.1rc1, FlashInfer
+# 0.6.18, torch 2.13): FlashInfer XQA decode is now selected on sm_120 (boot log
+# says `decode_backend=xqa`, was flashinfer-native) and MTP spec decode captures
+# FULL CUDA graphs (was forced PIECEWISE). Measured on qwen3.8-27b, count-to-300
+# via the proxy: decode 153 -> 162 tok/s short prompt, 146 -> 157 tok/s at 31K
+# ctx, uncached prefill 2.9K -> 3.4K tok/s. Modest because the model is hybrid
+# Mamba (XQA only touches the full-attention layers). The previous image is kept
+# as vllm/vllm-openai:nightly-20260711; boot it WITHOUT editing .env with
+#   VLLM_IMAGE=vllm/vllm-openai:nightly-20260711 make up-qwen3.8-27b ENV_FILE=/dev/null
+# (ENV_FILE=/dev/null skips sourcing .env, whose VLLM_IMAGE would otherwise win).
 
 SHELL      := /usr/bin/env bash
 PORT       := 8000
@@ -72,33 +85,37 @@ endef
 # attention Qwen models may not fit 256K of KV on 32 GB — if startup fails with
 # "max seq len (262144) is larger than the maximum number of tokens that can be
 # stored in KV cache (N)", set --max-model-len to N (measured ceilings below).
-# gemma4 uses sliding-window attention (cheap KV) and should reach full 256K.
 
-.PHONY: up-qwen3.6-27b
-up-qwen3.6-27b: ## 27B hybrid Mamba — unsloth/Qwen3.6-27B-NVFP4 (~23GB, FP8 attn + NVFP4 MLP, MTP spec decode)
-	# Unsloth quant (2026-07-10): mixed compressed-tensors — attention + head in FP8,
-	# MLPs in NVFP4, calibrated with fp8 KV cache. Higher quality than the pure-FP4
-	# sakamakismile/Qwen3.6-27B-Text-NVFP4-MTP checkpoint it replaced, but ~23GB
-	# loaded vs ~17.6GB, so max context drops from 192K. Unlike the nvidia/ mixed
-	# checkpoint (BF16 vision tower + lm_head, ~30GB, OOMs), this one quantizes the
-	# big pieces and fits. Vision tower is present but skipped
-	# (--language-model-only); drop that flag to enable image input at a context cost.
-	# Hybrid model (48/64 layers linear-attention/SSM): --max-num-seqs 2 and
-	# a --max-num-batched-tokens bound remain load-bearing (see README). 4096
-	# (down from 8192, 2026-07-14): 8192-token prefill chunks OOM'd mid-request
-	# at util 0.94 — the fp4_gemm fallback workspace for ~8K shapes isn't covered
-	# by startup profiling and the headroom is <300MB. Halving the chunk halves
-	# the activation spike; util 0.94 itself must not be lowered (context ceiling).
-	# $(MTP_SPEC) enables the checkpoint's fixed MTP head as its own draft model
-	# (Unsloth-recommended, ~1.4-2.2x decode speedup); remove it if boot OOMs.
-	# util 0.94 is load-bearing: at 0.90 the measured per-request ceiling is only
-	# ~99K tokens; at 0.94 it is 137,600 (measured, nightly 2026-07-11 — don't
-	# trust the larger "GPU KV cache size" log line: on this hybrid model the
-	# Mamba state pages share that pool, so pool-tokens ≠ context). 131072 boots
-	# with 1.35x concurrency; 163840 does NOT fit. Needs the CURRENT "nightly"
-	# image — older builds fail loading with "no module or parameter named
-	# 'lm_head.weight_scale'" (quantized lm_head support is recent).
-	$(call serve,unsloth/Qwen3.6-27B-NVFP4,qwen3.6-27b,--max-model-len 131072 --max-num-seqs 2 --max-num-batched-tokens 4096 --gpu-memory-utilization 0.94 --reasoning-parser qwen3 --language-model-only --enable-auto-tool-choice --tool-call-parser qwen3_xml $(MTP_SPEC))
+# RETIRED 2026-08-24 — qwen3.6-27b, superseded by up-qwen3.8-27b below.
+# Was unsloth/Qwen3.6-27B-NVFP4 (~23GB mixed FP8-attn + NVFP4-MLP, MTP spec
+# decode, --language-model-only). Measured facts if it ever comes back: ctx
+# ceiling 131072 @ util 0.94 (137,600 per-request; 163840 does NOT fit; at util
+# 0.90 only ~99K), needs the current "nightly" image (older builds miss
+# quantized lm_head support), hybrid-Mamba caps (--max-num-seqs 2,
+# --max-num-batched-tokens 2048) — constraints carried forward in the qwen3.8
+# target and README. To restore:
+# .PHONY: up-qwen3.6-27b
+# up-qwen3.6-27b: ## 27B hybrid Mamba — unsloth/Qwen3.6-27B-NVFP4 (~23GB, FP8 attn + NVFP4 MLP, MTP spec decode)
+# 	$(call serve,unsloth/Qwen3.6-27B-NVFP4,qwen3.6-27b,--max-model-len 131072 --max-num-seqs 2 --max-num-batched-tokens 2048 --gpu-memory-utilization 0.94 --reasoning-parser qwen3 --language-model-only --enable-auto-tool-choice --tool-call-parser qwen3_xml $(MTP_SPEC))
+
+.PHONY: up-qwen3.8-27b
+up-qwen3.8-27b: ## 27B hybrid Mamba — cyankiwi/Qwen3.8-27B-AWQ-INT4 (~21GB, W4A16 G32, MTP spec decode)
+	# Swapped from gittensor-model-hub/Qwen3.8-27B-NVFP4-RTX5090 (2026-08-23, Leo):
+	# AWQ-INT4 W4A16 group-32 in compressed-tensors format — auto-detected, so no
+	# --quantization flag and no --trust-remote-code (in-tree arch). Weights ~21GB
+	# on disk vs NVFP4 18.8GB loaded: ~2GB less KV room, so the NVFP4 ceiling
+	# (225280) does NOT fit — 163840 is the conservative first setting, ceiling
+	# NOT yet measured; raise toward ~180K if the fit-check allows, or restore
+	# --language-model-only (~1.1GiB back) for more. Vision stays ENABLED for
+	# parity with the NVFP4 target. MTP head is retained by this quant
+	# (mtp_num_hidden_layers in config) so $(MTP_SPEC) stays. W4A16 runs int4
+	# weight-only kernels (marlin/machete auto-pick) — the sm_12x FP4-Marlin
+	# gibberish bug does not apply to int4.
+	# Kept: util 0.94, --max-num-seqs 2, --max-num-batched-tokens 2048 (hybrid
+	# Mamba constraints, see README + retired-qwen3.6 notes above). First-boot profiling flake
+	# (stale memory right after teardown) applies here too: let the restart
+	# policy retry before chasing fit-check failures in the logs.
+	$(call serve,cyankiwi/Qwen3.8-27B-AWQ-INT4,qwen3.8-27b,--max-model-len 163840 --max-num-seqs 2 --max-num-batched-tokens 2048 --gpu-memory-utilization 0.94 --reasoning-parser qwen3 --enable-auto-tool-choice --tool-call-parser qwen3_xml $(MTP_SPEC))
 
 # DROPPED — 35B hybrid attn+SSM MoE. The nvidia/Qwen3.6-35B-A3B-NVFP4 checkpoint
 # OOMs at ~30GB during init on this 32GB card, and is redundant next to the
@@ -114,9 +131,12 @@ up-qwen3.6-27b: ## 27B hybrid Mamba — unsloth/Qwen3.6-27B-NVFP4 (~23GB, FP8 at
 # up-qwen3.6-35b-a3b: ## 35B hybrid attn+SSM MoE — RedHatAI/Qwen3.6-35B-A3B-NVFP4 (~96K ctx)
 # 	$(call serve,RedHatAI/Qwen3.6-35B-A3B-NVFP4,qwen3.6-35b-a3b,--max-model-len 98304 --max-num-seqs 2 --max-num-batched-tokens 8192 --gpu-memory-utilization 0.94 --enable-expert-parallel --reasoning-parser qwen3 --language-model-only --enable-auto-tool-choice --tool-call-parser qwen3_xml)
 
-.PHONY: up-gemma4-26b
-up-gemma4-26b: ## 26B MoE — nvidia/Gemma-4-26B-A4B-NVFP4
-	$(call serve,nvidia/Gemma-4-26B-A4B-NVFP4,gemma4-26b,--max-model-len 262144 --gpu-memory-utilization 0.92 --language-model-only --enable-auto-tool-choice --tool-call-parser gemma4)
+# RETIRED 2026-08-29 — gemma4-26b, unused (Leo). Sliding-window attention gave
+# cheap KV, so it reached the full native 256K ctx on 32 GB. To restore,
+# uncomment (and re-add the litellm entry + dashboard catalog block):
+# .PHONY: up-gemma4-26b
+# up-gemma4-26b: ## 26B MoE — nvidia/Gemma-4-26B-A4B-NVFP4
+# 	$(call serve,nvidia/Gemma-4-26B-A4B-NVFP4,gemma4-26b,--max-model-len 262144 --gpu-memory-utilization 0.92 --language-model-only --enable-auto-tool-choice --tool-call-parser gemma4)
 
 ## ----------------------------------------------------------------------------
 ## Lifecycle / observability
