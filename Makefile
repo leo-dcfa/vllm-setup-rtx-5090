@@ -11,7 +11,8 @@
 # 127.0.0.1:8000.
 #
 #   make up-qwen3.8-27b        # 27B hybrid Mamba, AWQ-INT4 (vision), 160K ctx
-#   (gemma4-26b retired 2026-08-29 — see the commented block below to restore)
+#   make up-gemma-4-26b-a4b    # Gemma 4 26B-A4B NVFP4, 256K ctx (Forcebench)
+#   make up-gemma-4-31b-qat    # Gemma 4 31B QAT W4A16, 128K ctx (Forcebench)
 #   (qwen3.6-27b retired 2026-08-24 — see the commented block below to restore)
 #   (35B MoE target is dropped — see the commented block below for why/how to restore)
 #   make down                  # stop + free the GPU
@@ -131,12 +132,19 @@ up-qwen3.8-27b: ## 27B hybrid Mamba — cyankiwi/Qwen3.8-27B-AWQ-INT4 (~21GB, W4
 # up-qwen3.6-35b-a3b: ## 35B hybrid attn+SSM MoE — RedHatAI/Qwen3.6-35B-A3B-NVFP4 (~96K ctx)
 # 	$(call serve,RedHatAI/Qwen3.6-35B-A3B-NVFP4,qwen3.6-35b-a3b,--max-model-len 98304 --max-num-seqs 2 --max-num-batched-tokens 8192 --gpu-memory-utilization 0.94 --enable-expert-parallel --reasoning-parser qwen3 --language-model-only --enable-auto-tool-choice --tool-call-parser qwen3_xml)
 
-# RETIRED 2026-08-29 — gemma4-26b, unused (Leo). Sliding-window attention gave
-# cheap KV, so it reached the full native 256K ctx on 32 GB. To restore,
-# uncomment (and re-add the litellm entry + dashboard catalog block):
-# .PHONY: up-gemma4-26b
-# up-gemma4-26b: ## 26B MoE — nvidia/Gemma-4-26B-A4B-NVFP4
-# 	$(call serve,nvidia/Gemma-4-26B-A4B-NVFP4,gemma4-26b,--max-model-len 262144 --gpu-memory-utilization 0.92 --language-model-only --enable-auto-tool-choice --tool-call-parser gemma4)
+# Gemma 4 for Forcebench (2026-10-06, Leo): served under the names the Forcebench model configs
+# call (gemma-4-26b-a4b, gemma-4-31b-qat), with the gemma4 reasoning parser — without it the
+# thinking lands in the answer text and breaks answer extraction. Not in LiteLLM or the
+# dashboard catalog (the old gemma4-26b entry retired 2026-08-29 stays retired); Forcebench
+# calls the backend directly. Sliding-window attention gives cheap KV, so the 26B MoE holds
+# its full native 256K ctx on 32 GB.
+.PHONY: up-gemma-4-26b-a4b
+up-gemma-4-26b-a4b: ## 26B MoE — nvidia/Gemma-4-26B-A4B-NVFP4 (Forcebench)
+	$(call serve,nvidia/Gemma-4-26B-A4B-NVFP4,gemma-4-26b-a4b,--max-model-len 262144 --gpu-memory-utilization 0.92 --language-model-only --enable-auto-tool-choice --tool-call-parser gemma4 --reasoning-parser gemma4)
+
+.PHONY: up-gemma-4-31b-qat
+up-gemma-4-31b-qat: ## 31B dense — google/gemma-4-31B-it-qat-w4a16-ct (QAT W4A16, Forcebench)
+	$(call serve,google/gemma-4-31B-it-qat-w4a16-ct,gemma-4-31b-qat,--max-model-len 131072 --gpu-memory-utilization 0.92 --language-model-only --enable-auto-tool-choice --tool-call-parser gemma4 --reasoning-parser gemma4)
 
 ## ----------------------------------------------------------------------------
 ## Lifecycle / observability
