@@ -14,6 +14,7 @@
 #   make up-gemma-4-26b-a4b    # Gemma 4 26B-A4B NVFP4, 256K ctx (Forcebench)
 #   make up-gemma-4-31b-qat    # Gemma 4 31B QAT W4A16, 128K ctx (Forcebench)
 #   make up-minicpm-v-4.7      # MiniCPM-V 4.7 35B-A3B int4 (vision MoE), 64K ctx, pinned image
+#   make up-muse-glimmer-30b   # Muse Glimmer 30B dense, NVFP4/FP8 mixed, 128K ctx (Forcebench)
 #   (qwen3.6-27b retired 2026-08-24 — see the commented block below to restore)
 #   (35B MoE target is dropped — see the commented block below for why/how to restore)
 #   make down                  # stop + free the GPU
@@ -168,6 +169,18 @@ up-gemma-4-31b-qat: ## 31B dense — google/gemma-4-31B-it-qat-w4a16-ct (QAT W4A
 .PHONY: up-minicpm-v-4.7
 up-minicpm-v-4.7: ## 35B-A3B vision MoE — openbmb/MiniCPM-V-4.7-35B-A3B-int4 (Forcebench, pinned nightly)
 	$(call serve,/root/.cache/huggingface/local/MiniCPM-V-4.7-35B-A3B-int4,minicpm-v-4.7,--max-model-len 65536 --max-num-seqs 4 --max-num-batched-tokens 8192 --gpu-memory-utilization 0.94 --kv-cache-dtype auto $(MINICPM_MM) --enable-auto-tool-choice --tool-call-parser qwen3_coder --reasoning-parser qwen3,local/vllm-minicpm47:fe4df3d)
+
+# Muse Glimmer 30B (2026-10-16, Leo): Meta's open-weight dense agentic model (Apache-2.0), for Forcebench.
+# NVIDIA's ModelOpt AutoQuant checkpoint: mixed NVFP4 W4A16 / FP8 / BF16, ~6.6 bits a weight, 24.7 GB
+# with the BF16 vision tower; pinned to the revision the Forcebench config was run on. vLLM 0.30 has the
+# arch and both muse_glimmer parsers. KV stays bf16 (--kv-cache-dtype auto, as NVIDIA evaluated it); it
+# is cheap anyway, 2 KV heads and only 13 of 52 layers global (the rest a 2048-token window). Text-only,
+# like the other Forcebench targets. Meta's DFlash drafter (Muse-Glimmer-30B-assistant, 5 GB BF16) does
+# not fit beside it on 32 GB. Effort = chat_template_kwargs reasoning_strength low/medium/high/xhigh
+# (template default high); there is no thinking-off switch. Not in LiteLLM: Forcebench calls it directly.
+.PHONY: up-muse-glimmer-30b
+up-muse-glimmer-30b: ## 30B dense — nvidia/Muse-Glimmer-30B-NVFP4 (mixed NVFP4/FP8, Forcebench)
+	$(call serve,nvidia/Muse-Glimmer-30B-NVFP4,muse-glimmer-30b,--revision 47818374517751c48c55cde2621594926b1888b6 --max-model-len 131072 --max-num-seqs 8 --gpu-memory-utilization 0.92 --kv-cache-dtype auto --language-model-only --enable-auto-tool-choice --tool-call-parser muse_glimmer --reasoning-parser muse_glimmer)
 
 ## ----------------------------------------------------------------------------
 ## Lifecycle / observability
