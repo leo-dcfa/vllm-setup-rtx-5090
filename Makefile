@@ -13,8 +13,8 @@
 #   make up-qwen3.8-27b        # 27B hybrid Mamba, AWQ-INT4 (vision), 160K ctx
 #   make up-gemma-4-26b-a4b    # Gemma 4 26B-A4B NVFP4, 256K ctx (Forcebench)
 #   make up-gemma-4-31b-qat    # Gemma 4 31B QAT W4A16, 128K ctx (Forcebench)
-#   make up-minicpm-v-4.7      # MiniCPM-V 4.7 35B-A3B int4 (vision MoE), 64K ctx, pinned image
 #   make up-muse-glimmer-30b   # Muse Glimmer 30B dense, NVFP4/FP8 mixed, 128K ctx (Forcebench)
+#   (minicpm-v-4.7 retired 2026-10-18)
 #   (qwen3.6-27b retired 2026-08-24 — see the commented block below to restore)
 #   (35B MoE target is dropped — see the commented block below for why/how to restore)
 #   make down                  # stop + free the GPU
@@ -59,7 +59,6 @@ SERVE_COMMON = --host 0.0.0.0 --port $(PORT) --kv-cache-dtype fp8 --enable-prefi
 # MTP self-speculative decoding (draft head baked into the checkpoint).
 # Kept in a variable because the JSON commas would split $(call ...) arguments.
 MTP_SPEC := --speculative-config '{"method": "mtp", "num_speculative_tokens": 2}'
-MINICPM_MM := --limit-mm-per-prompt '{"image": 4, "video": 0}'
 
 # $(call serve,<model>,<served-name>,<extra flags>[,<image>])
 # <image>, when given, wins over VLLM_IMAGE (for a model that needs its own pinned build).
@@ -149,26 +148,6 @@ up-gemma-4-26b-a4b: ## 26B MoE — nvidia/Gemma-4-26B-A4B-NVFP4 (Forcebench)
 .PHONY: up-gemma-4-31b-qat
 up-gemma-4-31b-qat: ## 31B dense — google/gemma-4-31B-it-qat-w4a16-ct (QAT W4A16, Forcebench)
 	$(call serve,google/gemma-4-31B-it-qat-w4a16-ct,gemma-4-31b-qat,--max-model-len 131072 --gpu-memory-utilization 0.92 --language-model-only --enable-auto-tool-choice --tool-call-parser gemma4 --reasoning-parser gemma4)
-
-# MiniCPM-V 4.7 35B-A3B (2026-10-13, Leo): OpenBMB's vision MoE on the Qwen3.5 MoE backbone, for
-# Forcebench and as a homelab vision model. Recipe: tonyd2wild/MiniCPM-V-4.7-35B-A3B-2x-RTX-3090
-# (reviewed 2026-10-13, @35be357), adapted from TP2 on 2x 3090 to one 5090. Needs three things the
-# other targets do not, all prepared by minicpm47/fetch.sh:
-#   - vLLM support landed after v0.31.0 (PR #58674), so it runs its own image: the pinned cu129
-#     nightly minus torchcodec (CUDA-13-linked, kills startup), local/vllm-minicpm47:fe4df3d.
-#   - the official int4 repo's configs point at remote code it does not ship; fix_configs.py strips
-#     the auto_map entries and maps the 4.7 processor classes to 4.6, so no --trust-remote-code.
-#     Weights live in a plain local dir inside the HF cache mount (the edits would otherwise
-#     write through the hub cache's blob links).
-#   - the qwen3_coder tool parser and qwen3 reasoning parser (thinking on by default;
-#     chat_template_kwargs enable_thinking false turns it off).
-# KV stays bf16 (--kv-cache-dtype auto overrides SERVE_COMMON's fp8) so int4 here and the bf16
-# lane on a Spark differ only in the weights. Memory is tight: at 131072 ctx / util 0.92 / 8 seqs /
-# 8 images + 1 video only 1.99 GiB was left for KV (2.56 GiB needed, ~20 KB a token), so 64K ctx
-# (Forcebench needs <= ~42K), util 0.94, 4 seqs, 4 images and no video.
-.PHONY: up-minicpm-v-4.7
-up-minicpm-v-4.7: ## 35B-A3B vision MoE — openbmb/MiniCPM-V-4.7-35B-A3B-int4 (Forcebench, pinned nightly)
-	$(call serve,/root/.cache/huggingface/local/MiniCPM-V-4.7-35B-A3B-int4,minicpm-v-4.7,--max-model-len 65536 --max-num-seqs 4 --max-num-batched-tokens 8192 --gpu-memory-utilization 0.94 --kv-cache-dtype auto $(MINICPM_MM) --enable-auto-tool-choice --tool-call-parser qwen3_coder --reasoning-parser qwen3,local/vllm-minicpm47:fe4df3d)
 
 # Muse Glimmer 30B (2026-10-16, Leo): Meta's open-weight dense agentic model (Apache-2.0), for Forcebench.
 # NVIDIA's ModelOpt AutoQuant checkpoint: mixed NVFP4 W4A16 / FP8 / BF16, ~6.6 bits a weight, 24.7 GB
