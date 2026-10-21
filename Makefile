@@ -10,7 +10,8 @@
 # running, then launches a container serving an OpenAI-compatible API on
 # 127.0.0.1:8000.
 #
-#   make up-qwen3.8-27b        # 27B hybrid Mamba, AWQ-INT4 (vision), 160K ctx
+#   make up-qwen3.8-27b        # 27B hybrid Mamba, NVIDIA's NVFP4 (vision), 160K ctx — the daily lane
+#   make up-qwen3.8-27b-awq    # the same model, cyankiwi's community AWQ-INT4 (Forcebench only)
 #   make up-gemma-4-26b-a4b    # Gemma 4 26B-A4B NVFP4, 256K ctx (Forcebench)
 #   make up-gemma-4-31b-qat    # Gemma 4 31B QAT W4A16, 128K ctx (Forcebench)
 #   make up-muse-glimmer-30b   # Muse Glimmer 30B dense, NVFP4/FP8 mixed, 128K ctx (Forcebench)
@@ -103,7 +104,18 @@ endef
 # 	$(call serve,unsloth/Qwen3.6-27B-NVFP4,qwen3.6-27b,--max-model-len 131072 --max-num-seqs 2 --max-num-batched-tokens 2048 --gpu-memory-utilization 0.94 --reasoning-parser qwen3 --language-model-only --enable-auto-tool-choice --tool-call-parser qwen3_xml $(MTP_SPEC))
 
 .PHONY: up-qwen3.8-27b
-up-qwen3.8-27b: ## 27B hybrid Mamba — cyankiwi/Qwen3.8-27B-AWQ-INT4 (~21GB, W4A16 G32, MTP spec decode)
+up-qwen3.8-27b: ## 27B hybrid Mamba — nvidia/Qwen3.8-27B-NVFP4 (~22GB, ModelOpt mixed NVFP4, MTP spec decode) — daily lane
+	# Swapped from cyankiwi's community AWQ (now up-qwen3.8-27b-awq) on 2026-10-22: Leo's rule is the
+	# lab's own weights, then NVIDIA or Red Hat; community quants are Forcebench-only and never answer
+	# the clients' name. Served as qwen3.8-27b-nvfp4 (Forcebench's exact name) AND qwen3.8-27b (the
+	# name LiteLLM and the clients use), so nothing else changes. Pinned revision; safetensors, no
+	# remote code. The MTP head is kept unquantised, so $(MTP_SPEC) stays; same limits as the AWQ.
+	$(call serve,nvidia/Qwen3.8-27B-NVFP4,qwen3.8-27b-nvfp4 qwen3.8-27b,--revision 482ca0f3832238542f8f5295dde86b5f22711d80 --max-model-len 163840 --max-num-seqs 2 --max-num-batched-tokens 2048 --gpu-memory-utilization 0.94 --reasoning-parser qwen3 --enable-auto-tool-choice --tool-call-parser qwen3_xml $(MTP_SPEC))
+
+.PHONY: up-qwen3.8-27b-awq
+up-qwen3.8-27b-awq: ## 27B hybrid Mamba — cyankiwi/Qwen3.8-27B-AWQ-INT4 (community, Forcebench only; served qwen3.8-27b-awq)
+	# Was the daily lane until 2026-10-22. Served only as qwen3.8-27b-awq, so the clients (LiteLLM's
+	# qwen3.8-27b) get an error while it is loaded, never this quant.
 	# Swapped from gittensor-model-hub/Qwen3.8-27B-NVFP4-RTX5090 (2026-08-23, Leo):
 	# AWQ-INT4 W4A16 group-32 in compressed-tensors format — auto-detected, so no
 	# --quantization flag and no --trust-remote-code (in-tree arch). Weights ~21GB
@@ -119,7 +131,7 @@ up-qwen3.8-27b: ## 27B hybrid Mamba — cyankiwi/Qwen3.8-27B-AWQ-INT4 (~21GB, W4
 	# Mamba constraints, see README + retired-qwen3.6 notes above). First-boot profiling flake
 	# (stale memory right after teardown) applies here too: let the restart
 	# policy retry before chasing fit-check failures in the logs.
-	$(call serve,cyankiwi/Qwen3.8-27B-AWQ-INT4,qwen3.8-27b,--max-model-len 163840 --max-num-seqs 2 --max-num-batched-tokens 2048 --gpu-memory-utilization 0.94 --reasoning-parser qwen3 --enable-auto-tool-choice --tool-call-parser qwen3_xml $(MTP_SPEC))
+	$(call serve,cyankiwi/Qwen3.8-27B-AWQ-INT4,qwen3.8-27b-awq,--max-model-len 163840 --max-num-seqs 2 --max-num-batched-tokens 2048 --gpu-memory-utilization 0.94 --reasoning-parser qwen3 --enable-auto-tool-choice --tool-call-parser qwen3_xml $(MTP_SPEC))
 
 # DROPPED — 35B hybrid attn+SSM MoE. The nvidia/Qwen3.6-35B-A3B-NVFP4 checkpoint
 # OOMs at ~30GB during init on this 32GB card, and is redundant next to the
