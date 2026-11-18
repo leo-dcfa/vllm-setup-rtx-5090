@@ -104,13 +104,24 @@ endef
 # 	$(call serve,unsloth/Qwen3.6-27B-NVFP4,qwen3.6-27b,--max-model-len 131072 --max-num-seqs 2 --max-num-batched-tokens 2048 --gpu-memory-utilization 0.94 --reasoning-parser qwen3 --language-model-only --enable-auto-tool-choice --tool-call-parser qwen3_xml $(MTP_SPEC))
 
 .PHONY: up-qwen3.8-27b
+# harness-hub LoRA adapters on the daily lane (Leo 2026-11-19: "add this to my homelab", plus "they also
+# have an opencode adapted"). RL-trained (AsyncGRPO, rank 32) on BF16 Qwen/Qwen3.8-27B for the pi and
+# opencode agent harnesses; applied here on NVIDIA's NVFP4 base, so not the exact weights they were trained
+# against. Pinned local snapshots (safetensors only, no code). The repos' tokenizer/template are NOT used:
+# their template differs from the base only by TRL {% generation %} markers. Served as extra model ids beside
+# qwen3.8-27b, so the daily lane is unchanged for every other client. The cards say: keep thinking OFF.
+# Memory: LoRA buffers cost ~1 GiB of KV. --max-loras 1 (one adapter on the GPU at a time, both cached on
+# CPU) + no LoRA-specialised CUDA graphs + util 0.94 -> 0.955 keep the full 163840 ctx (at 0.94: 137600 max).
+HH_SNAP := /root/.cache/huggingface/hub/models--harness-hub--Qwen3.8-27B
+QWEN38_LORA := --enable-lora --max-lora-rank 32 --max-loras 1 --max-cpu-loras 2 --compilation-config '{"cudagraph_specialize_lora": false}' --lora-modules qwen3.8-27b-pi=$(HH_SNAP)-pi-adapted/snapshots/78eacecca691deb59f703fc270120e2e5b2e0194 qwen3.8-27b-opencode=$(HH_SNAP)-opencode-adapted/snapshots/b4171c0069685320026d76eac96ccf716ca7e476
+
 up-qwen3.8-27b: ## 27B hybrid Mamba — nvidia/Qwen3.8-27B-NVFP4 (~22GB, ModelOpt mixed NVFP4, MTP spec decode) — daily lane
 	# Swapped from cyankiwi's community AWQ (now up-qwen3.8-27b-awq) on 2026-10-22: Leo's rule is the
 	# lab's own weights, then NVIDIA or Red Hat; community quants are Forcebench-only and never answer
 	# the clients' name. Served as qwen3.8-27b-nvfp4 (Forcebench's exact name) AND qwen3.8-27b (the
 	# name LiteLLM and the clients use), so nothing else changes. Pinned revision; safetensors, no
 	# remote code. The MTP head is kept unquantised, so $(MTP_SPEC) stays; same limits as the AWQ.
-	$(call serve,nvidia/Qwen3.8-27B-NVFP4,qwen3.8-27b-nvfp4 qwen3.8-27b,--revision 482ca0f3832238542f8f5295dde86b5f22711d80 --max-model-len 163840 --max-num-seqs 2 --max-num-batched-tokens 2048 --gpu-memory-utilization 0.94 --reasoning-parser qwen3 --enable-auto-tool-choice --tool-call-parser qwen3_xml $(MTP_SPEC))
+	$(call serve,nvidia/Qwen3.8-27B-NVFP4,qwen3.8-27b-nvfp4 qwen3.8-27b,--revision 482ca0f3832238542f8f5295dde86b5f22711d80 --max-model-len 163840 --max-num-seqs 2 --max-num-batched-tokens 2048 --gpu-memory-utilization 0.955 --reasoning-parser qwen3 --enable-auto-tool-choice --tool-call-parser qwen3_xml $(MTP_SPEC) $(QWEN38_LORA))
 
 .PHONY: up-qwen3.8-27b-awq
 up-qwen3.8-27b-awq: ## 27B hybrid Mamba — cyankiwi/Qwen3.8-27B-AWQ-INT4 (community, Forcebench only; served qwen3.8-27b-awq)
