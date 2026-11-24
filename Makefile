@@ -11,6 +11,7 @@
 # 127.0.0.1:8000.
 #
 #   make up-qwen3.8-27b        # 27B hybrid Mamba, NVIDIA's NVFP4 (vision), 160K ctx — the daily lane
+#   make up-inkling-2-mini     # Inkling 2 Mini, official NVFP4/MXFP8 (vision), own nightly image (2026-11-23)
 #   make up-qwen3.8-27b-awq    # the same model, cyankiwi's community AWQ-INT4 (Forcebench only)
 #   make up-gemma-4-26b-a4b    # Gemma 4 26B-A4B NVFP4, 256K ctx (Forcebench)
 #   make up-gemma-4-31b-qat    # Gemma 4 31B QAT W4A16, 128K ctx (Forcebench)
@@ -49,6 +50,13 @@ NAME       := vllm-local
 IMAGE      := vllm/vllm-openai:nightly   # override with VLLM_IMAGE in .env
 HF_CACHE   := $(HOME)/.cache/huggingface
 VLLM_CACHE := $(HOME)/.cache/vllm
+DOCKER_EXTRA ?=
+# Persist Triton + CUDA JIT caches per image (2026-11-24 hill-climb, inference-optimisation skill): without them every
+# container start recompiled ~200 MB of Triton kernels. Inkling: boot 106 -> 19 s, first short reply 1.45 s -> 31 ms,
+# 4K prefill on a fresh boot 675 -> ~15.8k tok/s, 32K 6.3k -> 14.9k, c4 ~250 -> ~320; c1 decode unchanged (same tokens).
+# One dir per image tag so two vLLM builds never share compiled kernels. VLLM_JIT=0 turns it off.
+JIT_CACHE  ?= $(HOME)/.cache/vllm-local-jit
+VLLM_JIT   ?= 1
 ENV_FILE   := $(CURDIR)/.env
 
 # Common flags every model shares. --host 0.0.0.0 inside the container; the port
@@ -59,7 +67,9 @@ SERVE_COMMON = --host 0.0.0.0 --port $(PORT) --kv-cache-dtype fp8 --enable-prefi
 
 # MTP self-speculative decoding (draft head baked into the checkpoint).
 # Kept in a variable because the JSON commas would split $(call ...) arguments.
-MTP_SPEC := --speculative-config '{"method": "mtp", "num_speculative_tokens": 2}'
+MTP_K    ?= 2
+QWEN38_CTX ?= 163840
+MTP_SPEC  = --speculative-config '{"method": "mtp", "num_speculative_tokens": $(MTP_K)}'
 
 # $(call serve,<model>,<served-name>,<extra flags>[,<image>])
 # <image>, when given, wins over VLLM_IMAGE (for a model that needs its own pinned build).
@@ -67,11 +77,15 @@ define serve
 	@$(MAKE) --no-print-directory down
 	@set -a; [ -f $(ENV_FILE) ] && . $(ENV_FILE); set +a; \
 	IMG=$(if $(4),$(4),$${VLLM_IMAGE:-$(IMAGE)}); \
+	JIT=$(JIT_CACHE)/$$(printf %s "$$IMG" | tr '/:@' '___'); \
+	$(if $(filter 1,$(VLLM_JIT)),mkdir -p "$$JIT/triton" "$$JIT/nv";,) \
 	echo "→ $(2) starting in Docker ($$IMG). Weights load from host HF cache — follow: make logs"; \
 	docker run -d --name $(NAME) --gpus all --ipc=host --restart unless-stopped \
 	  -p 127.0.0.1:$(PORT):$(PORT) \
 	  -v $(HF_CACHE):/root/.cache/huggingface \
 	  -v $(VLLM_CACHE):/root/.cache/vllm \
+	  $(if $(filter 1,$(VLLM_JIT)),-v "$$JIT/triton:/root/.triton" -v "$$JIT/nv:/root/.nv",) \
+	  $(DOCKER_EXTRA) \
 	  -e PYTORCH_CUDA_ALLOC_CONF=$${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True} \
 	  $${HF_TOKEN:+-e HF_TOKEN=$$HF_TOKEN} \
 	  $$IMG \
@@ -121,7 +135,7 @@ up-qwen3.8-27b: ## 27B hybrid Mamba — nvidia/Qwen3.8-27B-NVFP4 (~22GB, ModelOp
 	# the clients' name. Served as qwen3.8-27b-nvfp4 (Forcebench's exact name) AND qwen3.8-27b (the
 	# name LiteLLM and the clients use), so nothing else changes. Pinned revision; safetensors, no
 	# remote code. The MTP head is kept unquantised, so $(MTP_SPEC) stays; same limits as the AWQ.
-	$(call serve,nvidia/Qwen3.8-27B-NVFP4,qwen3.8-27b-nvfp4 qwen3.8-27b,--revision 482ca0f3832238542f8f5295dde86b5f22711d80 --max-model-len 163840 --max-num-seqs 2 --max-num-batched-tokens 2048 --gpu-memory-utilization 0.955 --reasoning-parser qwen3 --enable-auto-tool-choice --tool-call-parser qwen3_xml $(MTP_SPEC) $(QWEN38_LORA))
+	$(call serve,nvidia/Qwen3.8-27B-NVFP4,qwen3.8-27b-nvfp4 qwen3.8-27b,--revision 482ca0f3832238542f8f5295dde86b5f22711d80 --max-model-len $(QWEN38_CTX) --max-num-seqs 2 --max-num-batched-tokens 2048 --gpu-memory-utilization 0.955 --reasoning-parser qwen3 --enable-auto-tool-choice --tool-call-parser qwen3_xml $(MTP_SPEC) $(QWEN38_LORA))
 
 .PHONY: up-qwen3.8-27b-awq
 up-qwen3.8-27b-awq: ## 27B hybrid Mamba — cyankiwi/Qwen3.8-27B-AWQ-INT4 (community, Forcebench only; served qwen3.8-27b-awq)
@@ -143,6 +157,31 @@ up-qwen3.8-27b-awq: ## 27B hybrid Mamba — cyankiwi/Qwen3.8-27B-AWQ-INT4 (commu
 	# (stale memory right after teardown) applies here too: let the restart
 	# policy retry before chasing fit-check failures in the logs.
 	$(call serve,cyankiwi/Qwen3.8-27B-AWQ-INT4,qwen3.8-27b-awq,--max-model-len 163840 --max-num-seqs 2 --max-num-batched-tokens 2048 --gpu-memory-utilization 0.94 --reasoning-parser qwen3 --enable-auto-tool-choice --tool-call-parser qwen3_xml $(MTP_SPEC))
+
+# Inkling 2 Mini (2026-11-23, Leo: "set it up there please, lets try it out"). Thinking Machines' own checkpoint
+# (Apache-2.0), revision b85c3cfa, fetched one file at a time into a local dir and sha256-checked against the HF
+# tree (hf download's parallel streams knocked this box off Wi-Fi the same day); safetensors + config only, no
+# remote code. 26.4B looped MoE, 3.4B active, routed experts NVFP4 (layers 0-19) + MXFP8 (20-23), ~20 GB incl. the
+# 0.6 GB DSpark drafter; text + image in. Needs vLLM main (> 0.34.0): the 2026-11-22 nightly, commit 647a768,
+# pinned as its own tag so .env's VLLM_IMAGE (the daily lane's v0.32.0) is not touched. Flags from vLLM's recipe
+# at that commit (recipes/models/thinkingmachines/Inkling-2-Mini.yaml): inkling reasoning + tool parsers, DSpark
+# 7 draft tokens. Effort = the template's reasoning_effort word in chat_template_kwargs: none/minimal/low/medium/
+# high/xhigh/max -> 0.0..0.99, unset = high (0.9), any other word is a template error. ~69 KB of KV a token (bf16).
+INKLING_DIR   := /root/.cache/huggingface/local/Inkling-2-Mini-b85c3cfa
+INKLING_IMAGE := vllm/vllm-openai:nightly-20261122-647a768
+# INKLING_K / _SAMPLE / _SEQS / _EXTRA are ?= so a hill-climb can try one change from the command line
+# (`make up-inkling-2-mini INKLING_SAMPLE=greedy`) without editing this file (2026-11-24, inference-optimisation skill).
+# INKLING_K must stay 7: vLLM refuses any other value for this checkpoint (DSpark block size 8 - 1).
+INKLING_K      ?= 7
+INKLING_SAMPLE ?= probabilistic
+INKLING_SEQS   ?= 4
+INKLING_EXTRA  ?=
+DSPARK_SPEC   = --speculative-config '{"method":"dspark","num_speculative_tokens":$(INKLING_K),"draft_sample_method":"$(INKLING_SAMPLE)"}'
+INKLING_CTX   ?= 131072
+
+.PHONY: up-inkling-2-mini
+up-inkling-2-mini: ## 26B looped MoE — thinkingmachines/Inkling-2-Mini (official NVFP4/MXFP8, ~20GB, DSpark, vision)
+	$(call serve,$(INKLING_DIR),inkling-2-mini,--max-model-len $(INKLING_CTX) --max-num-seqs $(INKLING_SEQS) --gpu-memory-utilization 0.95 --reasoning-parser inkling --enable-auto-tool-choice --tool-call-parser inkling $(DSPARK_SPEC) $(INKLING_EXTRA),$(INKLING_IMAGE))
 
 # DROPPED — 35B hybrid attn+SSM MoE. The nvidia/Qwen3.6-35B-A3B-NVFP4 checkpoint
 # OOMs at ~30GB during init on this 32GB card, and is redundant next to the
