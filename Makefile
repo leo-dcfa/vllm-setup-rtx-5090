@@ -168,7 +168,13 @@ up-qwen3.8-27b-awq: ## 27B hybrid Mamba — cyankiwi/Qwen3.8-27B-AWQ-INT4 (commu
 # 7 draft tokens. Effort = the template's reasoning_effort word in chat_template_kwargs: none/minimal/low/medium/
 # high/xhigh/max -> 0.0..0.99, unset = high (0.9), any other word is a template error. ~69 KB of KV a token (bf16).
 INKLING_DIR   := /root/.cache/huggingface/local/Inkling-2-Mini-b85c3cfa
-INKLING_IMAGE := vllm/vllm-openai:nightly-20261122-647a768
+# 2026-11-30: image moved to the 2026-11-29 nightly, commit 87d2ad0 (index sha256:8d9ecb2413bc...), for #69297 (long
+# streamed tool arguments no longer re-parsed per delta) and #69452 (no Triton recompiles in prefill attention while
+# serving), plus #70246 (short_conv prefill tiles ending in padding). Same flags. A/B on this box, warm JIT caches
+# (~/hillclimb/inkling-vllm-nightly-20261130): c1 decode 228.4 vs 228.6 tok/s (same tokens), prefill 4K/32K
+# 13.97k/14.74k vs 13.55k/14.79k tok/s, 4 streams median 513 vs 494 tok/s over 8 rounds, startup 28-33 s vs 52-56 s.
+# Back to the old one: INKLING_IMAGE=vllm/vllm-openai:nightly-20261122-647a768 (kept locally).
+INKLING_IMAGE := vllm/vllm-openai:nightly-20261129-87d2ad0
 # INKLING_K / _SAMPLE / _SEQS / _EXTRA are ?= so a hill-climb can try one change from the command line
 # (`make up-inkling-2-mini INKLING_SAMPLE=greedy`) without editing this file (2026-11-24, inference-optimisation skill).
 # INKLING_K must stay 7: vLLM refuses any other value for this checkpoint (DSpark block size 8 - 1).
