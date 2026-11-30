@@ -178,11 +178,13 @@ up-qwen3.8-27b-awq: ## 27B hybrid Mamba — cyankiwi/Qwen3.8-27B-AWQ-INT4 (commu
 # streams 496 (median of 8), prefill 15.7K/14.7K at 4K/32K, warm start 20 s (~/hillclimb/inkling-recipe-20261130).
 INKLING_RECIPE := $(HOME)/src/inkling2-mini-vllm-rtx5090
 INKLING_LABEL  := io.github.leo-dcfa.recipe=inkling2-mini-vllm-rtx5090
+# --adapter also serves the pi-tuned LoRA as inkling-pi (LiteLLM routes it); INKLING_FLAGS= for the plain model only.
+INKLING_FLAGS  ?= --adapter
 
 .PHONY: up-inkling-2-mini
-up-inkling-2-mini: ## 26B looped MoE — thinkingmachines/Inkling-2-Mini via Leo's recipe (~/src/inkling2-mini-vllm-rtx5090)
+up-inkling-2-mini: ## 26B looped MoE — thinkingmachines/Inkling-2-Mini via Leo's recipe (~/src/inkling2-mini-vllm-rtx5090), + the pi adapter (inkling-pi)
 	@$(MAKE) --no-print-directory down
-	@cd $(INKLING_RECIPE) && ./start.sh
+	@cd $(INKLING_RECIPE) && ./start.sh $(INKLING_FLAGS)
 
 # DROPPED — 35B hybrid attn+SSM MoE. The nvidia/Qwen3.6-35B-A3B-NVFP4 checkpoint
 # OOMs at ~30GB during init on this 32GB card, and is redundant next to the
