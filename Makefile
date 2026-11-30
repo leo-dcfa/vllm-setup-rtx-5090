@@ -11,7 +11,7 @@
 # 127.0.0.1:8000.
 #
 #   make up-qwen3.8-27b        # 27B hybrid Mamba, NVIDIA's NVFP4 (vision), 160K ctx — the daily lane
-#   make up-inkling-2-mini     # Inkling 2 Mini, official NVFP4/MXFP8 (vision), own nightly image (2026-11-23)
+#   make up-inkling-2-mini     # Inkling 2 Mini, official NVFP4/MXFP8 (vision), via Leo's recipe (2026-11-30)
 #   make up-qwen3.8-27b-awq    # the same model, cyankiwi's community AWQ-INT4 (Forcebench only)
 #   make up-gemma-4-26b-a4b    # Gemma 4 26B-A4B NVFP4, 256K ctx (Forcebench)
 #   make up-gemma-4-31b-qat    # Gemma 4 31B QAT W4A16, 128K ctx (Forcebench)
@@ -167,27 +167,22 @@ up-qwen3.8-27b-awq: ## 27B hybrid Mamba — cyankiwi/Qwen3.8-27B-AWQ-INT4 (commu
 # at that commit (recipes/models/thinkingmachines/Inkling-2-Mini.yaml): inkling reasoning + tool parsers, DSpark
 # 7 draft tokens. Effort = the template's reasoning_effort word in chat_template_kwargs: none/minimal/low/medium/
 # high/xhigh/max -> 0.0..0.99, unset = high (0.9), any other word is a template error. ~69 KB of KV a token (bf16).
-INKLING_DIR   := /root/.cache/huggingface/local/Inkling-2-Mini-b85c3cfa
-# 2026-11-30: image moved to the 2026-11-29 nightly, commit 87d2ad0 (index sha256:8d9ecb2413bc...), for #69297 (long
-# streamed tool arguments no longer re-parsed per delta) and #69452 (no Triton recompiles in prefill attention while
-# serving), plus #70246 (short_conv prefill tiles ending in padding). Same flags. A/B on this box, warm JIT caches
-# (~/hillclimb/inkling-vllm-nightly-20261130): c1 decode 228.4 vs 228.6 tok/s (same tokens), prefill 4K/32K
-# 13.97k/14.74k vs 13.55k/14.79k tok/s, 4 streams median 513 vs 494 tok/s over 8 rounds, startup 28-33 s vs 52-56 s.
-# Back to the old one: INKLING_IMAGE=vllm/vllm-openai:nightly-20261122-647a768 (kept locally).
-INKLING_IMAGE := vllm/vllm-openai:nightly-20261129-87d2ad0
-# INKLING_K / _SAMPLE / _SEQS / _EXTRA are ?= so a hill-climb can try one change from the command line
-# (`make up-inkling-2-mini INKLING_SAMPLE=greedy`) without editing this file (2026-11-24, inference-optimisation skill).
-# INKLING_K must stay 7: vLLM refuses any other value for this checkpoint (DSpark block size 8 - 1).
-INKLING_K      ?= 7
-INKLING_SAMPLE ?= probabilistic
-INKLING_SEQS   ?= 4
-INKLING_EXTRA  ?=
-DSPARK_SPEC   = --speculative-config '{"method":"dspark","num_speculative_tokens":$(INKLING_K),"draft_sample_method":"$(INKLING_SAMPLE)"}'
-INKLING_CTX   ?= 131072
+# 2026-11-30: image moved to the 2026-11-29 nightly, commit 87d2ad0, for #69297, #69452 and #70246 (A/B in
+# ~/hillclimb/inkling-vllm-nightly-20261130: same decode, 4 streams 513 vs 494 tok/s, startup ~30 vs ~54 s).
+# 2026-11-30, later: this lane now runs Leo's own recipe, github.com/leo-dcfa/inkling2-mini-vllm-rtx5090, cloned at
+# INKLING_RECIPE. Same image, weights and vLLM flags, plus a checked image and weights, the caller's uid, no
+# capabilities, private /dev/shm, read-only weights, capped logs. Its container is inkling2-mini-vllm (not $(NAME)),
+# so `down`, `logs` and `status` below handle both. Settings live in the recipe's recipe.env and .env; for a one-off
+# A/B, set them for one start instead of the old INKLING_* knobs, e.g. `cd $(INKLING_RECIPE) && DRAFT_SAMPLE=greedy
+# ./start.sh` (MAX_SEQS, CONTEXT, KV_DTYPE, GPU_UTIL likewise). Measured through the recipe: c1 228.5 tok/s, 4
+# streams 496 (median of 8), prefill 15.7K/14.7K at 4K/32K, warm start 20 s (~/hillclimb/inkling-recipe-20261130).
+INKLING_RECIPE := $(HOME)/src/inkling2-mini-vllm-rtx5090
+INKLING_LABEL  := io.github.leo-dcfa.recipe=inkling2-mini-vllm-rtx5090
 
 .PHONY: up-inkling-2-mini
-up-inkling-2-mini: ## 26B looped MoE — thinkingmachines/Inkling-2-Mini (official NVFP4/MXFP8, ~20GB, DSpark, vision)
-	$(call serve,$(INKLING_DIR),inkling-2-mini,--max-model-len $(INKLING_CTX) --max-num-seqs $(INKLING_SEQS) --gpu-memory-utilization 0.95 --reasoning-parser inkling --enable-auto-tool-choice --tool-call-parser inkling $(DSPARK_SPEC) $(INKLING_EXTRA),$(INKLING_IMAGE))
+up-inkling-2-mini: ## 26B looped MoE — thinkingmachines/Inkling-2-Mini via Leo's recipe (~/src/inkling2-mini-vllm-rtx5090)
+	@$(MAKE) --no-print-directory down
+	@cd $(INKLING_RECIPE) && ./start.sh
 
 # DROPPED — 35B hybrid attn+SSM MoE. The nvidia/Qwen3.6-35B-A3B-NVFP4 checkpoint
 # OOMs at ~30GB during init on this 32GB card, and is redundant next to the
@@ -240,16 +235,20 @@ pull: ## Refresh the vLLM image (docker never re-pulls a cached tag on its own)
 	docker pull $$IMG && docker inspect $$IMG --format 'image built: {{.Created}}'
 
 .PHONY: down
-down: ## Stop + remove the running vLLM container (frees the GPU)
-	@docker rm -f $(NAME) >/dev/null 2>&1 && echo "→ stopped $(NAME)" || echo "→ nothing running"
+down: ## Stop + remove the running vLLM container (frees the GPU), including the Inkling recipe's
+	@docker rm -f $(NAME) >/dev/null 2>&1 && echo "→ stopped $(NAME)" || true
+	@if docker ps -aq --filter label=$(INKLING_LABEL) | grep -q .; then $(INKLING_RECIPE)/stop.sh; fi
 
 .PHONY: logs
 logs: ## Follow the container log
-	@docker logs -f $(NAME)
+	@c=$$(docker ps -q --filter name=^$(NAME)$$); [ -n "$$c" ] || c=$$(docker ps -q --filter label=$(INKLING_LABEL)); \
+	[ -n "$$c" ] && docker logs -f $$c || echo "→ nothing running"
 
 .PHONY: status
 status: ## Show running container + served model + GPU usage
-	@docker ps --filter name=$(NAME) --format '  container: {{.Names}}  {{.Status}}' | grep . || echo "  container: not running"
+	@( docker ps --filter name=^$(NAME)$$ --format '  container: {{.Names}}  {{.Status}}'; \
+	   docker ps --filter label=$(INKLING_LABEL) --format '  container: {{.Names}}  {{.Status}} (Inkling recipe)' ) \
+	  | grep . || echo "  container: not running"
 	@echo "served model:"; curl -s -m 5 http://127.0.0.1:$(PORT)/v1/models | (command -v jq >/dev/null && jq -r '.data[].id' || cat) 2>/dev/null || echo "  (endpoint not up)"
 	@echo "gpu:"; nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader
 
