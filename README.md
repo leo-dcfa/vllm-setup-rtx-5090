@@ -153,5 +153,5 @@ OpenAI-compatible gateway or reverse proxy rather than exposing the port directl
 ## Files
 
 - `Makefile` — model lifecycle (`up-*`, `down`, `logs`, `status`)
-- `.env` — optional `HF_TOKEN` / image overrides (gitignored, chmod 600)
+- `.env` — image overrides, and an optional `HF_TOKEN` used only to fetch weights on the host; it is never passed to the container (gitignored, chmod 600)
 - `.env.example` — template

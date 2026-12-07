@@ -48,14 +48,17 @@ SHELL      := /usr/bin/env bash
 PORT       := 8000
 NAME       := vllm-local
 IMAGE      := vllm/vllm-openai:nightly   # override with VLLM_IMAGE in .env
-HF_CACHE   := $(HOME)/.cache/huggingface
-VLLM_CACHE := $(HOME)/.cache/vllm
+HF_HUB     := $(HOME)/.cache/huggingface/hub
+SHM_SIZE   ?= 8g
 DOCKER_EXTRA ?=
+comma := ,
 # Persist Triton + CUDA JIT caches per image (2026-11-24 hill-climb, inference-optimisation skill): without them every
 # container start recompiled ~200 MB of Triton kernels. Inkling: boot 106 -> 19 s, first short reply 1.45 s -> 31 ms,
 # 4K prefill on a fresh boot 675 -> ~15.8k tok/s, 32K 6.3k -> 14.9k, c4 ~250 -> ~320; c1 decode unchanged (same tokens).
 # One dir per image tag so two vLLM builds never share compiled kernels. VLLM_JIT=0 turns it off.
-JIT_CACHE  ?= $(HOME)/.cache/vllm-local-jit
+# 2026-12-08: the caches now live in the container's one writable folder, STATE_DIR/<image>, mounted at /cache with
+# HOME=/cache/home (Triton in ~/.triton, CUDA in ~/.nv, vLLM's own in ~/.cache). VLLM_JIT=0 makes /cache a tmpfs.
+STATE_DIR  ?= $(HOME)/.cache/vllm-local
 VLLM_JIT   ?= 1
 ENV_FILE   := $(CURDIR)/.env
 
@@ -71,23 +74,42 @@ MTP_K    ?= 2
 QWEN38_CTX ?= 163840
 MTP_SPEC  = --speculative-config '{"method": "mtp", "num_speculative_tokens": $(MTP_K)}'
 
-# $(call serve,<model>,<served-name>,<extra flags>[,<image>])
+# $(call serve,<model>,<served-name>,<extra flags>[,<image>[,<more HF repos to mount>]])
 # <image>, when given, wins over VLLM_IMAGE (for a model that needs its own pinned build).
+#
+# The container is locked down (Leo 2026-12-08: an engine gets its own folder and nothing else; same pattern as
+# the Inkling recipe and the Studio's ComfyUI):
+#   --user <caller>                  not root; files it writes belong to the caller
+#   --cap-drop ALL + no-new-privileges   no capabilities, and no way to gain any
+#   --read-only + tmpfs /tmp         the image cannot be changed from inside
+#   --pids-limit                     a runaway cannot fork-bomb the box
+#   private /dev/shm (SHM_SIZE)      was --ipc=host, which shared the host's IPC
+#   mounts                           ONLY this model's Hub folder (and <more HF repos>), read-only, under a tmpfs
+#                                    /hf, plus STATE_DIR/<image> at /cache. Not the whole Hugging Face cache: other
+#                                    models and any login token stay outside.
+#   no HF_TOKEN, Hub offline         weights must already be on disk: fetch on the host first (hf download <repo>).
+#                                    .env's HF_TOKEN is for that fetch and never reaches the container.
+# Still open: the default bridge has a route out. Closed together with the recipes (internal network).
 define serve
 	@$(MAKE) --no-print-directory down
 	@set -a; [ -f $(ENV_FILE) ] && . $(ENV_FILE); set +a; \
 	IMG=$(if $(4),$(4),$${VLLM_IMAGE:-$(IMAGE)}); \
-	JIT=$(JIT_CACHE)/$$(printf %s "$$IMG" | tr '/:@' '___'); \
-	$(if $(filter 1,$(VLLM_JIT)),mkdir -p "$$JIT/triton" "$$JIT/nv";,) \
-	echo "→ $(2) starting in Docker ($$IMG). Weights load from host HF cache — follow: make logs"; \
-	docker run -d --name $(NAME) --gpus all --ipc=host --restart unless-stopped \
+	STATE=$(STATE_DIR)/$$(printf %s "$$IMG" | tr '/:@' '___'); \
+	mounts=(); for r in $(firstword $(1)) $(5); do d=models--$${r//\//--}; \
+	  [ -d "$(HF_HUB)/$$d/snapshots" ] || { echo "→ $$r is not in $(HF_HUB). The container runs offline: fetch it on the host first (hf download $$r)"; exit 1; }; \
+	  mounts+=(-v "$(HF_HUB)/$$d:/hf/hub/$$d:ro"); done; \
+	$(if $(filter 1,$(VLLM_JIT)),mkdir -p "$$STATE/home"; cache=(-v "$$STATE:/cache");,cache=(--tmpfs "/cache:exec$(comma)size=8g$(comma)uid=$$(id -u)$(comma)gid=$$(id -g)");) \
+	echo "→ $(2) starting in Docker ($$IMG), as uid $$(id -u), offline, weights read-only — follow: make logs"; \
+	docker run -d --name $(NAME) --gpus all --restart unless-stopped \
+	  --user "$$(id -u):$$(id -g)" --cap-drop ALL --security-opt no-new-privileges \
+	  --read-only --pids-limit 4096 --shm-size $(SHM_SIZE) --tmpfs /tmp:exec,size=8g \
+	  --tmpfs "/hf:size=64m,uid=$$(id -u),gid=$$(id -g),mode=755" \
 	  -p 127.0.0.1:$(PORT):$(PORT) \
-	  -v $(HF_CACHE):/root/.cache/huggingface \
-	  -v $(VLLM_CACHE):/root/.cache/vllm \
-	  $(if $(filter 1,$(VLLM_JIT)),-v "$$JIT/triton:/root/.triton" -v "$$JIT/nv:/root/.nv",) \
+	  "$${mounts[@]}" "$${cache[@]}" \
+	  -e HOME=/cache/home -e USER=vllm -e HF_HOME=/hf \
+	  -e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1 -e VLLM_NO_USAGE_STATS=1 -e DO_NOT_TRACK=1 \
 	  $(DOCKER_EXTRA) \
 	  -e PYTORCH_CUDA_ALLOC_CONF=$${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True} \
-	  $${HF_TOKEN:+-e HF_TOKEN=$$HF_TOKEN} \
 	  $$IMG \
 	  $(1) --served-model-name $(2) $(SERVE_COMMON) $(3) >/dev/null \
 	  && echo "→ container $(NAME) started (pid inside docker)" \
@@ -126,7 +148,9 @@ endef
 # qwen3.8-27b, so the daily lane is unchanged for every other client. The cards say: keep thinking OFF.
 # Memory: LoRA buffers cost ~1 GiB of KV. --max-loras 1 (one adapter on the GPU at a time, both cached on
 # CPU) + no LoRA-specialised CUDA graphs + util 0.94 -> 0.955 keep the full 163840 ctx (at 0.94: 137600 max).
-HH_SNAP := /root/.cache/huggingface/hub/models--harness-hub--Qwen3.8-27B
+HH_SNAP := /hf/hub/models--harness-hub--Qwen3.8-27B
+# The adapters' Hub folders are mounted read-only beside the base model (the serve macro's 5th argument).
+QWEN38_LORA_REPOS := harness-hub/Qwen3.8-27B-pi-adapted harness-hub/Qwen3.8-27B-opencode-adapted
 QWEN38_LORA := --enable-lora --max-lora-rank 32 --max-loras 1 --max-cpu-loras 2 --compilation-config '{"cudagraph_specialize_lora": false}' --lora-modules qwen3.8-27b-pi=$(HH_SNAP)-pi-adapted/snapshots/78eacecca691deb59f703fc270120e2e5b2e0194 qwen3.8-27b-opencode=$(HH_SNAP)-opencode-adapted/snapshots/b4171c0069685320026d76eac96ccf716ca7e476
 
 up-qwen3.8-27b: ## 27B hybrid Mamba — nvidia/Qwen3.8-27B-NVFP4 (~22GB, ModelOpt mixed NVFP4, MTP spec decode) — daily lane
@@ -135,7 +159,7 @@ up-qwen3.8-27b: ## 27B hybrid Mamba — nvidia/Qwen3.8-27B-NVFP4 (~22GB, ModelOp
 	# the clients' name. Served as qwen3.8-27b-nvfp4 (Forcebench's exact name) AND qwen3.8-27b (the
 	# name LiteLLM and the clients use), so nothing else changes. Pinned revision; safetensors, no
 	# remote code. The MTP head is kept unquantised, so $(MTP_SPEC) stays; same limits as the AWQ.
-	$(call serve,nvidia/Qwen3.8-27B-NVFP4,qwen3.8-27b-nvfp4 qwen3.8-27b,--revision 482ca0f3832238542f8f5295dde86b5f22711d80 --max-model-len $(QWEN38_CTX) --max-num-seqs 2 --max-num-batched-tokens 2048 --gpu-memory-utilization 0.955 --reasoning-parser qwen3 --enable-auto-tool-choice --tool-call-parser qwen3_xml $(MTP_SPEC) $(QWEN38_LORA))
+	$(call serve,nvidia/Qwen3.8-27B-NVFP4,qwen3.8-27b-nvfp4 qwen3.8-27b,--revision 482ca0f3832238542f8f5295dde86b5f22711d80 --max-model-len $(QWEN38_CTX) --max-num-seqs 2 --max-num-batched-tokens 2048 --gpu-memory-utilization 0.955 --reasoning-parser qwen3 --enable-auto-tool-choice --tool-call-parser qwen3_xml $(MTP_SPEC) $(QWEN38_LORA),,$(if $(QWEN38_LORA),$(QWEN38_LORA_REPOS)))
 
 .PHONY: up-qwen3.8-27b-awq
 up-qwen3.8-27b-awq: ## 27B hybrid Mamba — cyankiwi/Qwen3.8-27B-AWQ-INT4 (community, Forcebench only; served qwen3.8-27b-awq)
