@@ -217,6 +217,14 @@ up-inkling-2-mini: ## 26B looped MoE — thinkingmachines/Inkling-2-Mini via Leo
 	@$(MAKE) --no-print-directory down
 	@cd $(INKLING_RECIPE) && ./start.sh $(INKLING_FLAGS)
 
+# Qwen4-35B-A3B runs from its own recipe too (leo-dcfa/qwen4-35b-a3b-vllm-rtx5090): same lock-down, same network.
+QWEN4_RECIPE := $(HOME)/src/qwen4-35b-a3b-vllm-rtx5090
+QWEN4_LABEL  := io.github.leo-dcfa.recipe=qwen4-35b-a3b-vllm-rtx5090
+
+up-qwen4-35b-a3b: ## 35B MoE (3B active) — Qwen/Qwen4-35B-A3B-FP8 via Leo's recipe (~/src/qwen4-35b-a3b-vllm-rtx5090), experts re-quantized to MXFP4 at load — daily lane
+	@$(MAKE) --no-print-directory down
+	@cd $(QWEN4_RECIPE) && ./start.sh
+
 # DROPPED — 35B hybrid attn+SSM MoE. The nvidia/Qwen3.6-35B-A3B-NVFP4 checkpoint
 # OOMs at ~30GB during init on this 32GB card, and is redundant next to the
 # dense 27B-NVFP4 (better quality + longer context) and gemma4-26b. It CAN run on
@@ -268,9 +276,10 @@ pull: ## Refresh the vLLM image (docker never re-pulls a cached tag on its own)
 	docker pull $$IMG && docker inspect $$IMG --format 'image built: {{.Created}}'
 
 .PHONY: down
-down: ## Stop + remove the running vLLM container (frees the GPU), including the Inkling recipe's
+down: ## Stop + remove the running vLLM container (frees the GPU), including the Inkling and Qwen4 recipes'
 	@docker rm -f $(NAME) >/dev/null 2>&1 && echo "→ stopped $(NAME)" || true
 	@if docker ps -aq --filter label=$(INKLING_LABEL) | grep -q .; then $(INKLING_RECIPE)/stop.sh; fi
+	@if docker ps -aq --filter label=$(QWEN4_LABEL) | grep -q .; then $(QWEN4_RECIPE)/stop.sh; fi
 
 .PHONY: logs
 logs: ## Follow the container log
