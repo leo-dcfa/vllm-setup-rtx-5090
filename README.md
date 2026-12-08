@@ -1,11 +1,12 @@
 # vLLM model serving — rtx-5090-linux
 
 Local vLLM on this box (`rtx-5090-linux`, RTX 5090 32 GB), serving an
-OpenAI-compatible API on `127.0.0.1:8000`.
+OpenAI-compatible API on `http://172.31.89.2:8000` (a Docker network with no route out;
+`NET_NAME`, `NET_SUBNET`, `NET_IP` in the Makefile). Only this machine can reach it.
 
 **One model is loaded at a time** — a single 32 GB GPU can't hold two of these at
 once. Every `make up-*` tears down the running container first. All three targets
-publish to the same `127.0.0.1:8000` endpoint; only the currently-loaded
+serve on the same `172.31.89.2:8000` endpoint; only the currently-loaded
 served-model-name answers, so a client addresses whichever model is up.
 
 ## Models
@@ -106,8 +107,8 @@ First start of each model downloads its weights into the `vllm-hf` docker volume
 (tens of GB, persists across runs). Test the endpoint directly:
 
 ```bash
-curl -s http://127.0.0.1:8000/v1/models | jq
-curl -s http://127.0.0.1:8000/v1/chat/completions \
+curl -s http://172.31.89.2:8000/v1/models | jq
+curl -s http://172.31.89.2:8000/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -d '{"model":"qwen3.6-27b","messages":[{"role":"user","content":"hi"}]}'
 ```

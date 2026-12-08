@@ -8,7 +8,7 @@
 # negative-scale gibberish bug on sm_12x). No runtime JIT compilation.
 # ONE model at a time (single 32 GB GPU): every `up-*` target stops whatever is
 # running, then launches a container serving an OpenAI-compatible API on
-# 127.0.0.1:8000.
+# http://NET_IP:8000 (172.31.89.2 by default; see NET_NAME below).
 #
 #   make up-qwen3.8-27b        # 27B hybrid Mamba, NVIDIA's NVFP4 (vision), 160K ctx — the daily lane
 #   make up-inkling-2-mini     # Inkling 2 Mini, official NVFP4/MXFP8 (vision), via Leo's recipe (2026-11-30)
@@ -46,6 +46,12 @@
 
 SHELL      := /usr/bin/env bash
 PORT       := 8000
+# Every lane sits on one Docker network with no route out, at one fixed address (made on first use). Docker
+# cannot publish a port from such a network: this machine reaches the lane at URL, nothing else can.
+NET_NAME   ?= vllm-lane
+NET_SUBNET ?= 172.31.89.0/24
+NET_IP     ?= 172.31.89.2
+URL        := http://$(NET_IP):$(PORT)
 NAME       := vllm-local
 IMAGE      := vllm/vllm-openai:nightly   # override with VLLM_IMAGE in .env
 HF_HUB     := $(HOME)/.cache/huggingface/hub
@@ -62,8 +68,8 @@ STATE_DIR  ?= $(HOME)/.cache/vllm-local
 VLLM_JIT   ?= 1
 ENV_FILE   := $(CURDIR)/.env
 
-# Common flags every model shares. --host 0.0.0.0 inside the container; the port
-# is published to 127.0.0.1 on the host, so it stays local-only.
+# Common flags every model shares. --host 0.0.0.0 inside the container; no port is
+# published, the lane is reached at its own address on NET_NAME from this machine only.
 # --kv-cache-dtype fp8 ~doubles KV headroom (=> more context); prefix caching
 # reuses shared prompt prefixes across requests.
 SERVE_COMMON = --host 0.0.0.0 --port $(PORT) --kv-cache-dtype fp8 --enable-prefix-caching
@@ -89,7 +95,7 @@ MTP_SPEC  = --speculative-config '{"method": "mtp", "num_speculative_tokens": $(
 #                                    models and any login token stay outside.
 #   no HF_TOKEN, Hub offline         weights must already be on disk: fetch on the host first (hf download <repo>).
 #                                    .env's HF_TOKEN is for that fetch and never reaches the container.
-# Still open: the default bridge has a route out. Closed together with the recipes (internal network).
+#   --network NET_NAME (internal)    no route out: not to the internet, not to the LAN. No published port.
 define serve
 	@$(MAKE) --no-print-directory down
 	@set -a; [ -f $(ENV_FILE) ] && . $(ENV_FILE); set +a; \
@@ -99,12 +105,13 @@ define serve
 	  [ -d "$(HF_HUB)/$$d/snapshots" ] || { echo "→ $$r is not in $(HF_HUB). The container runs offline: fetch it on the host first (hf download $$r)"; exit 1; }; \
 	  mounts+=(-v "$(HF_HUB)/$$d:/hf/hub/$$d:ro"); done; \
 	$(if $(filter 1,$(VLLM_JIT)),mkdir -p "$$STATE/home"; cache=(-v "$$STATE:/cache");,cache=(--tmpfs "/cache:exec$(comma)size=8g$(comma)uid=$$(id -u)$(comma)gid=$$(id -g)");) \
+	docker network inspect $(NET_NAME) >/dev/null 2>&1 || docker network create --internal --subnet $(NET_SUBNET) $(NET_NAME) >/dev/null; \
 	echo "→ $(2) starting in Docker ($$IMG), as uid $$(id -u), offline, weights read-only — follow: make logs"; \
 	docker run -d --name $(NAME) --gpus all --restart unless-stopped \
 	  --user "$$(id -u):$$(id -g)" --cap-drop ALL --security-opt no-new-privileges \
 	  --read-only --pids-limit 4096 --shm-size $(SHM_SIZE) --tmpfs /tmp:exec,size=8g \
 	  --tmpfs "/hf:size=64m,uid=$$(id -u),gid=$$(id -g),mode=755" \
-	  -p 127.0.0.1:$(PORT):$(PORT) \
+	  --network $(NET_NAME) --ip $(NET_IP) \
 	  "$${mounts[@]}" "$${cache[@]}" \
 	  -e HOME=/cache/home -e USER=vllm -e HF_HOME=/hf \
 	  -e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1 -e VLLM_NO_USAGE_STATS=1 -e DO_NOT_TRACK=1 \
@@ -275,12 +282,12 @@ status: ## Show running container + served model + GPU usage
 	@( docker ps --filter name=^$(NAME)$$ --format '  container: {{.Names}}  {{.Status}}'; \
 	   docker ps --filter label=$(INKLING_LABEL) --format '  container: {{.Names}}  {{.Status}} (Inkling recipe)' ) \
 	  | grep . || echo "  container: not running"
-	@echo "served model:"; curl -s -m 5 http://127.0.0.1:$(PORT)/v1/models | (command -v jq >/dev/null && jq -r '.data[].id' || cat) 2>/dev/null || echo "  (endpoint not up)"
+	@echo "served model:"; curl -s -m 5 $(URL)/v1/models | (command -v jq >/dev/null && jq -r '.data[].id' || cat) 2>/dev/null || echo "  (endpoint not up)"
 	@echo "gpu:"; nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader
 
 .PHONY: health
 health: ## One-shot health check (HTTP code)
-	@curl -s -m 5 -o /dev/null -w "health: %{http_code}\n" http://127.0.0.1:$(PORT)/health
+	@curl -s -m 5 -o /dev/null -w "health: %{http_code}\n" $(URL)/health
 
 .PHONY: help
 help: ## List targets
