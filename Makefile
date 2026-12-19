@@ -225,6 +225,17 @@ up-qwen4-35b-a3b: ## 35B MoE (3B active) — Qwen/Qwen4-35B-A3B-FP8 via Leo's re
 	@$(MAKE) --no-print-directory down
 	@cd $(QWEN4_RECIPE) && ./start.sh
 
+# Muse Glimmer 1.5 (2026-12-19, Leo: "set up muse glimmer 1.5 on my rtx 5090"): its own recipe
+# (leo-dcfa/muse-glimmer-1.5-vllm-rtx5090): Meta NVFP4 weights + DFlash2 drafter, vLLM nightly bbeefbde with
+# vLLM PR #75696 (Glimmer 1.5 vision, a draft) built in by the recipe's build-image.sh. Same lock-down, same network.
+GLIMMER15_RECIPE := $(HOME)/src/muse-glimmer-1.5-vllm-rtx5090
+GLIMMER15_LABEL  := io.github.leo-dcfa.recipe=muse-glimmer-1.5-vllm-rtx5090
+
+.PHONY: up-muse-glimmer-1.5
+up-muse-glimmer-1.5: ## 30B dense — meta-models/Muse-Glimmer-1.5-30B-NVFP4 + DFlash2 via Leo's recipe (~/src/muse-glimmer-1.5-vllm-rtx5090)
+	@$(MAKE) --no-print-directory down
+	@cd $(GLIMMER15_RECIPE) && ./start.sh
+
 # DROPPED — 35B hybrid attn+SSM MoE. The nvidia/Qwen3.6-35B-A3B-NVFP4 checkpoint
 # OOMs at ~30GB during init on this 32GB card, and is redundant next to the
 # dense 27B-NVFP4 (better quality + longer context) and gemma4-26b. It CAN run on
@@ -276,20 +287,21 @@ pull: ## Refresh the vLLM image (docker never re-pulls a cached tag on its own)
 	docker pull $$IMG && docker inspect $$IMG --format 'image built: {{.Created}}'
 
 .PHONY: down
-down: ## Stop + remove the running vLLM container (frees the GPU), including the Inkling and Qwen4 recipes'
+down: ## Stop + remove the running vLLM container (frees the GPU), including the Inkling, Qwen4 and Glimmer 1.5 recipes'
 	@docker rm -f $(NAME) >/dev/null 2>&1 && echo "→ stopped $(NAME)" || true
 	@if docker ps -aq --filter label=$(INKLING_LABEL) | grep -q .; then $(INKLING_RECIPE)/stop.sh; fi
 	@if docker ps -aq --filter label=$(QWEN4_LABEL) | grep -q .; then $(QWEN4_RECIPE)/stop.sh; fi
+	@if docker ps -aq --filter label=$(GLIMMER15_LABEL) | grep -q .; then $(GLIMMER15_RECIPE)/stop.sh; fi
 
 .PHONY: logs
 logs: ## Follow the container log
-	@c=$$(docker ps -q --filter name=^$(NAME)$$); [ -n "$$c" ] || c=$$(docker ps -q --filter label=$(INKLING_LABEL)); \
+	@c=$$(docker ps -q --filter name=^$(NAME)$$); [ -n "$$c" ] || c=$$(docker ps -q --filter label=io.github.leo-dcfa.recipe | head -n1); \
 	[ -n "$$c" ] && docker logs -f $$c || echo "→ nothing running"
 
 .PHONY: status
 status: ## Show running container + served model + GPU usage
 	@( docker ps --filter name=^$(NAME)$$ --format '  container: {{.Names}}  {{.Status}}'; \
-	   docker ps --filter label=$(INKLING_LABEL) --format '  container: {{.Names}}  {{.Status}} (Inkling recipe)' ) \
+	   docker ps --filter label=io.github.leo-dcfa.recipe --format '  container: {{.Names}}  {{.Status}} (recipe)' ) \
 	  | grep . || echo "  container: not running"
 	@echo "served model:"; curl -s -m 5 $(URL)/v1/models | (command -v jq >/dev/null && jq -r '.data[].id' || cat) 2>/dev/null || echo "  (endpoint not up)"
 	@echo "gpu:"; nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader
