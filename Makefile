@@ -236,6 +236,17 @@ up-muse-glimmer-1.5: ## 30B dense — meta-models/Muse-Glimmer-1.5-30B-NVFP4 + D
 	@$(MAKE) --no-print-directory down
 	@cd $(GLIMMER15_RECIPE) && ./start.sh
 
+# Nemotron-Labs Cascade-3 30B-A3B (2026-12-20, Leo: "i want a recipe for ... Cascade-3-30B-A3B for the rtx 5090"):
+# its own recipe (leo-dcfa/nemotron-cascade-3-vllm-rtx5090): NVIDIA BF16 weights quantized to NVFP4 with ModelOpt
+# (quantize/ in the recipe, made on a Spark), stock vLLM v0.35.0. Same lock-down, same network.
+CASCADE3_RECIPE := $(HOME)/src/nemotron-cascade-3-vllm-rtx5090
+CASCADE3_LABEL  := io.github.leo-dcfa.recipe=nemotron-cascade-3-vllm-rtx5090
+
+.PHONY: up-nemotron-cascade-3
+up-nemotron-cascade-3: ## 30B-A3B Mamba+MoE — nvidia/Nemotron-Labs-Cascade-3-30B-A3B as own NVFP4 via Leo's recipe (~/src/nemotron-cascade-3-vllm-rtx5090)
+	@$(MAKE) --no-print-directory down
+	@cd $(CASCADE3_RECIPE) && ./start.sh
+
 # DROPPED — 35B hybrid attn+SSM MoE. The nvidia/Qwen3.6-35B-A3B-NVFP4 checkpoint
 # OOMs at ~30GB during init on this 32GB card, and is redundant next to the
 # dense 27B-NVFP4 (better quality + longer context) and gemma4-26b. It CAN run on
@@ -287,11 +298,12 @@ pull: ## Refresh the vLLM image (docker never re-pulls a cached tag on its own)
 	docker pull $$IMG && docker inspect $$IMG --format 'image built: {{.Created}}'
 
 .PHONY: down
-down: ## Stop + remove the running vLLM container (frees the GPU), including the Inkling, Qwen4 and Glimmer 1.5 recipes'
+down: ## Stop + remove the running vLLM container (frees the GPU), including the Inkling, Qwen4, Glimmer 1.5 and Cascade-3 recipes'
 	@docker rm -f $(NAME) >/dev/null 2>&1 && echo "→ stopped $(NAME)" || true
 	@if docker ps -aq --filter label=$(INKLING_LABEL) | grep -q .; then $(INKLING_RECIPE)/stop.sh; fi
 	@if docker ps -aq --filter label=$(QWEN4_LABEL) | grep -q .; then $(QWEN4_RECIPE)/stop.sh; fi
 	@if docker ps -aq --filter label=$(GLIMMER15_LABEL) | grep -q .; then $(GLIMMER15_RECIPE)/stop.sh; fi
+	@if docker ps -aq --filter label=$(CASCADE3_LABEL) | grep -q .; then $(CASCADE3_RECIPE)/stop.sh; fi
 
 .PHONY: logs
 logs: ## Follow the container log
